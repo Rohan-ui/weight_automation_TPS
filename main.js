@@ -171,67 +171,177 @@ function setupParser() {
             }
         }
         
-        // Keep track of recent values
-        const recentValues = [];
-        const maxRecentValues = 10;
+        // Stability detection variables
+        const stabilityBuffer = [];
+        const stabilityBufferSize = 5; // Number of readings to check for stability
+        const stabilityThreshold = 0.02; // Maximum allowed variance
+        let stabilityTimer = null;
+        const stabilityDelay = 1000; // Wait 1 second of stable readings before logging
+        
+        // Production line specific variables
+        let zeroTransitionDetected = true; // Start true to allow first item
+        const zeroThreshold = 0.5; // Consider weights below this as "zero" (empty scale)
+        let hasSeenStableWeight = false; // Flag to track if we've seen a stable weight in current cycle
         
         parser.on('data', (data) => {
             try {
-                const weight = data.toString().trim();
-                console.log('Parsed weight:', weight);
+                const rawWeight = data.toString().trim();
                 
-                // Convert to number for comparison
-                const numWeight = parseFloat(weight);
-                
-                // Skip logging if:
-                // 1. Weight is zero or negative
-                // 2. Weight is the same as recent values
-                if (isNaN(numWeight) || numWeight <= 0) {
-                    console.log('Skipping zero or negative weight:', weight);
-                } else {
-                    // Check if this value is different from recent values
-                    const isDifferent = !recentValues.includes(weight);
-                    
-                    if (isDifferent) {
-                        // Log only the weight value
-                        try {
-                            fs.appendFileSync(logFile, `${weight}\n`);
-                            console.log('Logged new weight:', weight);
-                        } catch (writeError) {
-                            console.error('Error writing to log file:', writeError);
-                        }
-                        
-                        // Update recent values
-                        recentValues.push(weight);
-                        if (recentValues.length > maxRecentValues) {
-                            recentValues.shift(); // Remove oldest value
-                        }
-                    } else {
-                        console.log('Skipping duplicate weight:', weight);
-                    }
+                // Handle the format +003722 (meaning 37.22)
+                let formattedWeight = rawWeight;
+                if (rawWeight.startsWith('+') && rawWeight.length >= 7) {
+                    // Extract the numeric portion
+                    const numericPart = rawWeight.substring(1);
+                    // Convert to a decimal number with 2 decimal places
+                    const decimalValue = parseFloat(numericPart) / 100;
+                    formattedWeight = decimalValue.toFixed(2);
                 }
                 
-                if (mainWindow && weight.length > 0) {
-                    notifyRenderer('update-weight', { 
-                        weight, 
-                        timestamp: new Date().toISOString(),
-                        port: serialPort.path
-                    });
+                console.log('Parsed weight:', formattedWeight);
+                
+                // Convert to number for comparison
+                const numWeight = parseFloat(formattedWeight);
+                
+                // Check if this is a "zero" reading (empty scale)
+                if (!isNaN(numWeight) && numWeight <= zeroThreshold) {
+                    console.log('Zero weight detected:', numWeight);
+                    
+                    // Reset stability detection for next item
+                    stabilityBuffer.length = 0;
+                    if (stabilityTimer) {
+                        clearTimeout(stabilityTimer);
+                        stabilityTimer = null;
+                    }
+                    
+                    // Mark that we've seen a zero transition if we previously saw a stable weight
+                    if (hasSeenStableWeight) {
+                        zeroTransitionDetected = true;
+                        hasSeenStableWeight = false;
+                        console.log('Zero transition detected - ready for next item');
+                    }
+                    
+                    // Update UI with zero weight
+                    if (mainWindow) {
+                        notifyRenderer('update-weight', { 
+                            weight: formattedWeight, 
+                            timestamp: new Date().toISOString(),
+                            port: serialPort.path,
+                            isStable: false,
+                            isZero: true
+                        });
+                    }
+                } 
+                // Only process weights above zeroThreshold
+                else if (!isNaN(numWeight) && numWeight > zeroThreshold) {
+                    // Add to stability buffer
+                    stabilityBuffer.push(numWeight);
+                    
+                    // Keep buffer at specified size
+                    if (stabilityBuffer.length > stabilityBufferSize) {
+                        stabilityBuffer.shift();
+                    }
+                    
+                    // Check for stability when we have enough readings
+                    if (stabilityBuffer.length === stabilityBufferSize) {
+                        const isStable = checkStability(stabilityBuffer, stabilityThreshold);
+                        
+                        if (isStable) {
+                            // If we've detected stability, set a timer to log if stability persists
+                            if (!stabilityTimer) {
+                                stabilityTimer = setTimeout(() => {
+                                    // Calculate the average of stable readings
+                                    const avgWeight = calculateAverage(stabilityBuffer).toFixed(2);
+                                    
+                                    // Log if we've seen a zero transition OR this is the first item
+                                    if (zeroTransitionDetected) {
+                                        try {
+                                            fs.appendFileSync(logFile, `${avgWeight}\n`);
+                                            console.log('Logged stable weight after zero transition:', avgWeight);
+                                            zeroTransitionDetected = false;
+                                            hasSeenStableWeight = true;
+                                            
+                                            if (mainWindow) {
+                                                notifyRenderer('update-weight', { 
+                                                    weight: avgWeight, 
+                                                    timestamp: new Date().toISOString(),
+                                                    port: serialPort.path,
+                                                    isStable: true,
+                                                    isNewItem: true
+                                                });
+                                            }
+                                        } catch (writeError) {
+                                            console.error('Error writing to log file:', writeError);
+                                        }
+                                    } else {
+                                        console.log('Stable weight detected but waiting for zero transition:', avgWeight);
+                                        hasSeenStableWeight = true;
+                                        
+                                        if (mainWindow) {
+                                            notifyRenderer('update-weight', { 
+                                                weight: avgWeight, 
+                                                timestamp: new Date().toISOString(),
+                                                port: serialPort.path,
+                                                isStable: true,
+                                                isNewItem: false
+                                            });
+                                        }
+                                    }
+                                    
+                                    stabilityTimer = null;
+                                }, stabilityDelay);
+                            }
+                        } else {
+                            // Cancel any pending stability timer if readings become unstable
+                            if (stabilityTimer) {
+                                clearTimeout(stabilityTimer);
+                                stabilityTimer = null;
+                            }
+                            
+                            // Update UI with unstable weight
+                            if (mainWindow) {
+                                notifyRenderer('update-weight', { 
+                                    weight: formattedWeight, 
+                                    timestamp: new Date().toISOString(),
+                                    port: serialPort.path,
+                                    isStable: false,
+                                    isZero: false
+                                });
+                            }
+                        }
+                    } else {
+                        // Not enough readings yet for stability check
+                        if (mainWindow) {
+                            notifyRenderer('update-weight', { 
+                                weight: formattedWeight, 
+                                timestamp: new Date().toISOString(),
+                                port: serialPort.path,
+                                isStable: false,
+                                isZero: false
+                            });
+                        }
+                    }
                 }
             } catch (err) {
                 handleSerialError('Data parsing error', err);
             }
         });
 
-        // Add raw data event listener
+        // Helper function to check if readings are stable
+        function checkStability(buffer, threshold) {
+            const min = Math.min(...buffer);
+            const max = Math.max(...buffer);
+            return (max - min) <= threshold;
+        }
+        
+        // Helper function to calculate average
+        function calculateAverage(buffer) {
+            const sum = buffer.reduce((acc, val) => acc + val, 0);
+            return sum / buffer.length;
+        }
+
+        // Keep the raw data event listener for diagnostic purposes
         serialPort.on('data', (data) => {
-            notifyRenderer('update-weight', { 
-                weight:data.toString(), 
-                timestamp: new Date().toISOString(),
-                port: serialPort.path
-            });
             console.log('Direct port data:', data.toString());
-            console.log('Direct port hex:', data.toString());
         });
 
     } catch (err) {

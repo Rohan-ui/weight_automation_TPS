@@ -21,6 +21,16 @@ document.addEventListener('DOMContentLoaded', async () => {
   } catch (error) {
     console.error('Error fetching shared printers:', error);
   }
+  if (ipcRenderer) {
+    ipcRenderer.on('update-weight', (event, weight) => {
+      document.getElementById('grossWeight').value = weight || defaultWeight;
+      calculateNetWeight(); // Recalculate net weight when gross weight updates
+    });
+  } else {
+    console.warn("ipcRenderer is not available, setting default weight.");
+    document.getElementById('grossWeight').value = defaultWeight;
+    calculateNetWeight();
+  }
 });
 
 // Function to safely get input values
@@ -28,11 +38,6 @@ const getInputValue = (id) => document.getElementById(id)?.value || '';
 
 // Default weight handling when `ipcRenderer` is not connected
 const defaultWeight = "0.00"; // Default weight if ipcRenderer is not available
-
-
-
-
-
 // Update weight when core weight changes
 document.getElementById('coreWeight').addEventListener('input', calculateNetWeight);
 
