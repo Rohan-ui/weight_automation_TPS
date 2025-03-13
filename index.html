@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Weight Reader</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            padding: 20px;
+        }
+        #status {
+            padding: 10px;
+            margin-bottom: 20px;
+            border-radius: 4px;
+        }
+        .connected {
+            background-color: #dff0d8;
+            color: #3c763d;
+            border: 1px solid #d6e9c6;
+        }
+        .disconnected {
+            background-color: #f2dede;
+            color: #a94442;
+            border: 1px solid #ebccd1;
+        }
+        #weight-display {
+            font-size: 24px;
+            margin: 20px 0;
+            padding: 20px;
+            background-color: #fff;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+        }
+    </style>
+</head>
+<body>
+    <div id="status" class="disconnected">Disconnected</div>
+    
+    <div class="controls">
+        <select id="port-select">
+            <option value="">Select Port</option>
+        </select>
+        <button id="refresh-ports">Refresh Ports</button>
+        <button id="restart-btn">Restart Connection</button>
+    </div>
+
+    <h2>Current Weight:</h2>
+    <div id="weight-display">Waiting for data...</div>
+
+    <script>
+        const { ipcRenderer } = require('electron');
+        const statusDiv = document.getElementById('status');
+        const weightDisplay = document.getElementById('weight-display');
+        const portSelect = document.getElementById('port-select');
+        const refreshPortsBtn = document.getElementById('refresh-ports');
+        const restartBtn = document.getElementById('restart-btn');
+        
+        async function updatePortList() {
+            const ports = await ipcRenderer.invoke('get-available-ports');
+            portSelect.innerHTML = '<option value="">Select Port</option>';
+            ports.forEach(port => {
+                const option = document.createElement('option');
+                option.value = port.path;
+                option.textContent = `${port.path} - ${port.manufacturer || 'Unknown device'}`;
+                portSelect.appendChild(option);
+            });
+        }
+
+        portSelect.addEventListener('change', (event) => {
+            if (event.target.value) {
+                ipcRenderer.send('connect-machine', {
+                    port: event.target.value,
+                    baudRate: 9600,
+                    dataBits: 8
+                });
+            }
+        });
+
+        refreshPortsBtn.addEventListener('click', updatePortList);
+        restartBtn.addEventListener('click', () => ipcRenderer.send('restart-serial'));
+
+        ipcRenderer.on('update-weight', (event, data) => {
+            console.log('Received weight data:', data);
+            weightDisplay.textContent = `${data.weight} kg`;
+        });
+
+        ipcRenderer.on('serial-status', (event, data) => {
+            statusDiv.className = data.connected ? 'connected' : 'disconnected';
+            statusDiv.textContent = data.connected ? 
+                `Connected to ${data.port}` : 
+                'Disconnected';
+        });
+
+        updatePortList();
+    </script>
+</body>
+</html>
