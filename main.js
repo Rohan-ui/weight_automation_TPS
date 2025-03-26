@@ -173,7 +173,7 @@ function setupParser() {
         
         // Stability detection variables
         const stabilityBuffer = [];
-        const stabilityBufferSize = 5; // Number of readings to check for stability
+        const stabilityBufferSize = 10; // Number of readings to check for stability
         const stabilityThreshold = 0.02; // Maximum allowed variance
         let stabilityTimer = null;
         const stabilityDelay = 1000; // Wait 1 second of stable readings before logging
