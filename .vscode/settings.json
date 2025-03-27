@@ -1,0 +1,17 @@
+{
+    "sqltools.connections": [
+        {
+            "mysqlOptions": {
+                "authProtocol": "default",
+                "enableSsl": "Disabled"
+            },
+            "previewLimit": 50,
+            "server": "194.192.64.99",
+            "port": 3306,
+            "driver": "MySQL",
+            "name": "rohan",
+            "database": "tps_crm",
+            "username": "rohan"
+        }
+    ]
+}

@@ -41,6 +41,12 @@
         </select>
         <button id="refresh-ports">Refresh Ports</button>
         <button id="restart-btn">Restart Connection</button>
+        <select id="machine-select">
+            <option value="">Select Machine</option>
+            <option value="Machine1">Machine 1</option>
+            <option value="Machine2">Machine 2</option>
+            <option value="Machine3">Machine 3</option>
+        </select>
     </div>
 
     <h2>Current Weight:</h2>
@@ -53,6 +59,7 @@
         const portSelect = document.getElementById('port-select');
         const refreshPortsBtn = document.getElementById('refresh-ports');
         const restartBtn = document.getElementById('restart-btn');
+        const machineSelect = document.getElementById('machine-select');
         
         async function updatePortList() {
             const ports = await ipcRenderer.invoke('get-available-ports');
@@ -75,12 +82,19 @@
             }
         });
 
+        machineSelect.addEventListener('change', (event) => {
+            if (event.target.value) {
+                ipcRenderer.send('set-machine-name', event.target.value);
+                console.log('Selected machine:', event.target.value);
+            }
+        });
+
         refreshPortsBtn.addEventListener('click', updatePortList);
         restartBtn.addEventListener('click', () => ipcRenderer.send('restart-serial'));
 
         ipcRenderer.on('update-weight', (event, data) => {
             console.log('Received weight data:', data);
-            weightDisplay.textContent = `${data.weight} kg`;
+            weightDisplay.textContent = `${data.weight} kg (Machine: ${data.machineName})`;
         });
 
         ipcRenderer.on('serial-status', (event, data) => {

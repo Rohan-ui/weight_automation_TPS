@@ -5,6 +5,16 @@ const os = require('os');
 const path = require('path');
 const fs = require('fs');
 
+
+async function runQuery() {
+  try {
+      const results = await ipcRenderer.invoke('sabecho_product', 'SELECT * FROM machine_weight');
+      console.log(results);
+  } catch (err) {
+      console.error('Query failed:', err);
+  }
+}
+
 // Modify the DOMContentLoaded event handler
 document.addEventListener('DOMContentLoaded', async () => {
   try {

@@ -6,6 +6,7 @@ const { autoUpdater } = require('electron-updater');
 const log = require('electron-log');
 const exec = require('child_process').exec;
 const fs = require('fs');
+const { connectToDatabase, queryDatabase } = require('./db/database'); // Import database functions
 
 // Configure logging
 autoUpdater.logger = log;
@@ -16,7 +17,7 @@ let mainWindow;
 let serialPort;
 let parser;
 let isPortBusy = false;
-
+let dbConnection; // Database connection variable
 
 // Serial port configuration with backup ports
 const SERIAL_CONFIG = {
@@ -24,7 +25,6 @@ const SERIAL_CONFIG = {
     baudRate: 9600,
     alternativePorts: ['COM3', 'COM4', 'COM6']
 };
-
 
 function createWindow() {
     mainWindow = new BrowserWindow({
@@ -43,6 +43,7 @@ function createWindow() {
         closeSerialPort().catch(err => {
             console.error('Error closing port during window closure:', err);
         });
+        closeDatabaseConnection(); // Close database connection when window closes
     });
 }
 
@@ -183,6 +184,15 @@ function setupParser() {
         const zeroThreshold = 0.5; // Consider weights below this as "zero" (empty scale)
         let hasSeenStableWeight = false; // Flag to track if we've seen a stable weight in current cycle
         
+        // Variable to store the selected machine name (set via IPC)
+        let selectedMachineName = serialPort.path; // Default to port name if not set
+
+        // Listen for machine name updates from renderer
+        ipcMain.on('set-machine-name', (event, machineName) => {
+            selectedMachineName = machineName || serialPort.path; // Fallback to port if not provided
+            console.log('Machine name set to:', selectedMachineName);
+        });
+
         parser.on('data', (data) => {
             try {
                 const rawWeight = data.toString().trim();
@@ -227,7 +237,8 @@ function setupParser() {
                             timestamp: new Date().toISOString(),
                             port: serialPort.path,
                             isStable: false,
-                            isZero: true
+                            isZero: true,
+                            machineName: selectedMachineName // Include machine name
                         });
                     }
                 } 
@@ -257,6 +268,20 @@ function setupParser() {
                                         try {
                                             fs.appendFileSync(logFile, `${avgWeight}\n`);
                                             console.log('Logged stable weight after zero transition:', avgWeight);
+                                            
+                                            // Store in database with selected machine name
+                                            if (dbConnection) {
+                                                const machineName = selectedMachineName; // Use the selected machine name
+                                                queryDatabase(dbConnection, `
+                                                    INSERT INTO weighing_log (machine_no, weight)
+                                                    VALUES ('${machineName}', '${avgWeight}')
+                                                `).then(() => {
+                                                    console.log('Weight stored in database:', avgWeight, 'for machine:', machineName);
+                                                }).catch(err => {
+                                                    console.error('Error storing weight in database:', err);
+                                                });
+                                            }
+                                            
                                             zeroTransitionDetected = false;
                                             hasSeenStableWeight = true;
                                             
@@ -266,7 +291,8 @@ function setupParser() {
                                                     timestamp: new Date().toISOString(),
                                                     port: serialPort.path,
                                                     isStable: true,
-                                                    isNewItem: true
+                                                    isNewItem: true,
+                                                    machineName: selectedMachineName // Include machine name
                                                 });
                                             }
                                         } catch (writeError) {
@@ -282,7 +308,8 @@ function setupParser() {
                                                 timestamp: new Date().toISOString(),
                                                 port: serialPort.path,
                                                 isStable: true,
-                                                isNewItem: false
+                                                isNewItem: false,
+                                                machineName: selectedMachineName // Include machine name
                                             });
                                         }
                                     }
@@ -304,7 +331,8 @@ function setupParser() {
                                     timestamp: new Date().toISOString(),
                                     port: serialPort.path,
                                     isStable: false,
-                                    isZero: false
+                                    isZero: false,
+                                    machineName: selectedMachineName // Include machine name
                                 });
                             }
                         }
@@ -316,7 +344,8 @@ function setupParser() {
                                 timestamp: new Date().toISOString(),
                                 port: serialPort.path,
                                 isStable: false,
-                                isZero: false
+                                isZero: false,
+                                machineName: selectedMachineName // Include machine name
                             });
                         }
                     }
@@ -392,13 +421,58 @@ function notifyRenderer(channel, data) {
     }
 }
 
+// --- Database Connection Logic Starts Here ---
 
+async function initDatabaseConnection() {
+    try {
+        dbConnection = await connectToDatabase();
+        console.log('Database connection initialized');
+        notifyRenderer('db-status', {
+            connected: true,
+            timestamp: new Date().toISOString()
+        });
+    } catch (err) {
+        console.error('Failed to initialize database connection:', err);
+        notifyRenderer('db-error', {
+            message: 'Failed to connect to database',
+            error: err.message,
+            timestamp: new Date().toISOString()
+        });
+        // Attempt to reconnect after a delay
+        setTimeout(() => {
+            console.log('Attempting to reconnect to database...');
+            initDatabaseConnection().catch(err => {
+                console.error('Database reconnection failed:', err);
+            });
+        }, 5000);
+    }
+}
 
+async function closeDatabaseConnection() {
+    if (dbConnection) {
+        try {
+            dbConnection.end((err) => {
+                if (err) {
+                    console.error('Error closing database connection:', err);
+                } else {
+                    console.log('Database connection closed');
+                    notifyRenderer('db-status', {
+                        connected: false,
+                        timestamp: new Date().toISOString()
+                    });
+                }
+            });
+        } catch (err) {
+            console.error('Error during database connection closure:', err);
+        }
+    }
+}
 
 app.whenReady().then(async () => {
     try {
         createWindow();
         await initSerialPort();
+        await initDatabaseConnection(); // Initialize database connection
         
         // Check for updates immediately when app starts
         autoUpdater.checkForUpdatesAndNotify();
@@ -418,6 +492,7 @@ app.whenReady().then(async () => {
 app.on('window-all-closed', async () => {
     try {
         await closeSerialPort();
+        await closeDatabaseConnection(); // Ensure database connection is closed
         if (process.platform !== 'darwin') {
             app.quit();
         }
@@ -461,7 +536,25 @@ ipcMain.on('restart-serial', async () => {
     }
 });
 
+// --- Database IPC Handlers ---
 
+ipcMain.handle('query-database', async (event, sqlQuery) => {
+    try {
+        if (!dbConnection) {
+            await initDatabaseConnection();
+        }
+        const results = await queryDatabase(dbConnection, sqlQuery);
+        return results;
+    } catch (err) {
+        console.error('Database query error:', err);
+        notifyRenderer('db-error', {
+            message: 'Database query failed',
+            error: err.message,
+            timestamp: new Date().toISOString()
+        });
+        throw err;
+    }
+});
 
 // Auto-updater events
 autoUpdater.on('checking-for-update', () => {
