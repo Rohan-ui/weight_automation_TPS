@@ -30,6 +30,24 @@
             border: 1px solid #ddd;
             border-radius: 4px;
         }
+        .password-modal {
+            display: none;
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background-color: rgba(0,0,0,0.5);
+        }
+        .password-content {
+            background-color: white;
+            padding: 20px;
+            border-radius: 5px;
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+        }
     </style>
 </head>
 <body>
@@ -43,14 +61,27 @@
         <button id="restart-btn">Restart Connection</button>
         <select id="machine-select">
             <option value="">Select Machine</option>
-            <option value="Machine1">Machine 1</option>
-            <option value="Machine2">Machine 2</option>
-            <option value="Machine3">Machine 3</option>
+            <option value="PP ROLLENTRY">PP ROLLENTRY</option>
+            <option value="PP SHEETENTRY">PP SHEETENTRY</option>
+            <option value="CHIRAG">CHIRAG</option>
+            <option value="LAXMI">LAXMI</option>
+            <option value="HM ROLLENTRY">HM ROLLENTRY</option>
+            <option value="EXPORT">EXPORT</option>
+            <option value="OSWAL">OSWAL</option>
         </select>
     </div>
 
     <h2>Current Weight:</h2>
     <div id="weight-display">Waiting for data...</div>
+
+    <div id="password-modal" class="password-modal">
+        <div class="password-content">
+            <h3>Enter Password</h3>
+            <input type="password" id="password-input">
+            <button id="submit-password">Submit</button>
+            <button id="cancel-password">Cancel</button>
+        </div>
+    </div>
 
     <script>
         const { ipcRenderer } = require('electron');
@@ -60,7 +91,13 @@
         const refreshPortsBtn = document.getElementById('refresh-ports');
         const restartBtn = document.getElementById('restart-btn');
         const machineSelect = document.getElementById('machine-select');
+        const passwordModal = document.getElementById('password-modal');
+        const passwordInput = document.getElementById('password-input');
+        const submitPasswordBtn = document.getElementById('submit-password');
+        const cancelPasswordBtn = document.getElementById('cancel-password');
         
+        let pendingMachine = null;
+
         async function updatePortList() {
             const ports = await ipcRenderer.invoke('get-available-ports');
             portSelect.innerHTML = '<option value="">Select Port</option>';
@@ -84,9 +121,33 @@
 
         machineSelect.addEventListener('change', (event) => {
             if (event.target.value) {
-                ipcRenderer.send('set-machine-name', event.target.value);
-                console.log('Selected machine:', event.target.value);
+                pendingMachine = event.target.value;
+                passwordModal.style.display = 'block';
+                passwordInput.focus();
             }
+        });
+
+        submitPasswordBtn.addEventListener('click', async () => {
+            const enteredPassword = passwordInput.value;
+            const isValid = await ipcRenderer.invoke('verify-password', enteredPassword);
+            
+            if (isValid) {
+                ipcRenderer.send('set-machine-name', pendingMachine);
+                await ipcRenderer.invoke('save-machine-state', pendingMachine);
+                console.log('Selected machine:', pendingMachine);
+                passwordModal.style.display = 'none';
+                passwordInput.value = '';
+            } else {
+                alert('Incorrect password');
+                passwordInput.value = '';
+            }
+        });
+
+        cancelPasswordBtn.addEventListener('click', () => {
+            passwordModal.style.display = 'none';
+            machineSelect.value = '';
+            pendingMachine = null;
+            passwordInput.value = '';
         });
 
         refreshPortsBtn.addEventListener('click', updatePortList);
@@ -104,7 +165,17 @@
                 'Disconnected';
         });
 
+        // Load saved machine state on startup
+        async function loadSavedMachine() {
+            const savedMachine = await ipcRenderer.invoke('load-machine-state');
+            if (savedMachine) {
+                machineSelect.value = savedMachine;
+                ipcRenderer.send('set-machine-name', savedMachine);
+            }
+        }
+
         updatePortList();
+        loadSavedMachine();
     </script>
 </body>
 </html>

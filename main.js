@@ -8,6 +8,7 @@ const exec = require('child_process').exec;
 const fs = require('fs');
 const { connectToDatabase, queryDatabase } = require('./db/database'); // Import database functions
 
+
 // Configure logging
 autoUpdater.logger = log;
 autoUpdater.logger.transports.file.level = 'info';
@@ -18,13 +19,44 @@ let serialPort;
 let parser;
 let isPortBusy = false;
 let dbConnection; // Database connection variable
+let store;
+
+// Initialize electron-store asynchronously
+(async () => {
+    const Store = (await import('electron-store')).default;
+    store = new Store();
+})();
 
 // Serial port configuration with backup ports
 const SERIAL_CONFIG = {
     defaultPath: 'COM5',
     baudRate: 9600,
-    alternativePorts: ['COM3', 'COM4', 'COM6']
+    alternativePorts: Array.from({ length: 50 }, (_, i) => `COM${i + 1}`)
 };
+
+console.log(SERIAL_CONFIG);
+
+// Modified IPC handlers
+ipcMain.handle('verify-password', async (event, password) => {
+    const CORRECT_PASSWORD = 'TPS@123';
+    return password === CORRECT_PASSWORD;
+});
+
+ipcMain.handle('save-machine-state', async (event, machineName) => {
+    // Wait for store to be initialized if it isn't yet
+    while (!store) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    store.set('selectedMachine', machineName);
+});
+
+ipcMain.handle('load-machine-state', async () => {
+    // Wait for store to be initialized if it isn't yet
+    while (!store) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    return store.get('selectedMachine') || null;
+});
 
 function createWindow() {
     mainWindow = new BrowserWindow({
@@ -269,16 +301,36 @@ function setupParser() {
                                             fs.appendFileSync(logFile, `${avgWeight}\n`);
                                             console.log('Logged stable weight after zero transition:', avgWeight);
                                             
-                                            // Store in database with selected machine name
                                             if (dbConnection) {
-                                                const machineName = selectedMachineName; // Use the selected machine name
+                                                const machineName = selectedMachineName;
+                                                const weight = avgWeight;
+                                            
+                                                // First check if machine exists
                                                 queryDatabase(dbConnection, `
-                                                    INSERT INTO weighing_log (machine_no, weight)
-                                                    VALUES ('${machineName}', '${avgWeight}')
-                                                `).then(() => {
-                                                    console.log('Weight stored in database:', avgWeight, 'for machine:', machineName);
+                                                    SELECT machine_no 
+                                                    FROM weighing_log 
+                                                    WHERE machine_no = '${machineName}'
+                                                `).then((results) => {
+                                                    if (results.length > 0) {
+                                                        // Machine exists, update the weight
+                                                        return queryDatabase(dbConnection, `
+                                                            UPDATE weighing_log 
+                                                            SET weight = '${weight}'
+                                                            WHERE machine_no = '${machineName}'
+                                                        `).then(() => {
+                                                            console.log('Weight updated in database:', weight, 'for machine:', machineName);
+                                                        });
+                                                    } else {
+                                                        // Machine doesn't exist, insert new record
+                                                        return queryDatabase(dbConnection, `
+                                                            INSERT INTO weighing_log (machine_no, weight)
+                                                            VALUES ('${machineName}', '${weight}')
+                                                        `).then(() => {
+                                                            console.log('Weight inserted in database:', weight, 'for machine:', machineName);
+                                                        });
+                                                    }
                                                 }).catch(err => {
-                                                    console.error('Error storing weight in database:', err);
+                                                    console.error('Error processing database operation:', err);
                                                 });
                                             }
                                             
