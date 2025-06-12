@@ -225,19 +225,20 @@ function setupParser() {
             console.log('Machine name set to:', selectedMachineName);
         });
 
-  // Modified parser data handler that logs both stable zero weights and stable positive weights
+// Modified parser data handler that logs stable zero weights, positive weights, AND negative weights
 parser.on('data', (data) => {
     try {
         const rawWeight = data.toString().trim();
         
-        // Handle the format +003722 (meaning 37.22)
+        // Handle the format +003722 (meaning 37.22) or -003722 (meaning -37.22)
         let formattedWeight = rawWeight;
-        if (rawWeight.startsWith('+') && rawWeight.length >= 7) {
-            // Extract the numeric portion
+        if ((rawWeight.startsWith('+') || rawWeight.startsWith('-')) && rawWeight.length >= 7) {
+            // Extract the sign and numeric portion
+            const sign = rawWeight.charAt(0);
             const numericPart = rawWeight.substring(1);
             // Convert to a decimal number with 2 decimal places
             const decimalValue = parseFloat(numericPart) / 100;
-            formattedWeight = decimalValue.toFixed(2);
+            formattedWeight = (sign === '-' ? -decimalValue : decimalValue).toFixed(2);
         }
         
         console.log('Parsed weight:', formattedWeight);
@@ -246,7 +247,7 @@ parser.on('data', (data) => {
         const numWeight = parseFloat(formattedWeight);
         
         if (!isNaN(numWeight)) {
-            // Add to stability buffer for ALL weights (including zero)
+            // Add to stability buffer for ALL weights (including zero and negative)
             stabilityBuffer.push(numWeight);
             
             // Keep buffer at specified size
@@ -266,33 +267,35 @@ parser.on('data', (data) => {
                             const avgWeight = calculateAverage(stabilityBuffer).toFixed(2);
                             const avgWeightNum = parseFloat(avgWeight);
                             
-                            // Determine if this is a zero weight or positive weight
-                            const isZeroWeight = avgWeightNum <= zeroThreshold;
+                            // Determine weight type
+                            const isZeroWeight = Math.abs(avgWeightNum) <= zeroThreshold; // Use absolute value for zero check
+                            const isNegativeWeight = avgWeightNum < -zeroThreshold; // Negative weight detection
+                            const isPositiveWeight = avgWeightNum > zeroThreshold; // Positive weight detection
                             
-                            // Log stable weights (both zero and positive) based on conditions
+                            // Log stable weights (zero, positive, and negative) based on conditions
                             let shouldLog = false;
                             let logReason = '';
                             
                             if (isZeroWeight) {
-                                // For zero weights: log if we previously had a stable positive weight
+                                // For zero weights: log if we previously had a stable positive or negative weight
                                 if (hasSeenStableWeight) {
                                     shouldLog = true;
-                                    logReason = 'stable zero weight after positive weight';
+                                    logReason = 'stable zero weight after weighted item';
                                     // Reset for next cycle
                                     zeroTransitionDetected = true;
                                     hasSeenStableWeight = false;
                                 }
-                            } else {
-                                // For positive weights: log if we've seen a zero transition OR this is the first item
+                            } else if (isPositiveWeight || isNegativeWeight) {
+                                // For positive or negative weights: log if we've seen a zero transition OR this is the first item
                                 if (zeroTransitionDetected) {
                                     shouldLog = true;
-                                    logReason = 'stable positive weight after zero transition';
+                                    logReason = `stable ${isNegativeWeight ? 'negative' : 'positive'} weight after zero transition`;
                                     zeroTransitionDetected = false;
                                     hasSeenStableWeight = true;
                                 } else {
                                     // Update that we have a stable weight but don't log yet
                                     hasSeenStableWeight = true;
-                                    logReason = 'stable positive weight (waiting for zero transition)';
+                                    logReason = `stable ${isNegativeWeight ? 'negative' : 'positive'} weight (waiting for zero transition)`;
                                 }
                             }
                             
@@ -345,6 +348,8 @@ parser.on('data', (data) => {
                                             isStable: true,
                                             isNewItem: true,
                                             isZero: isZeroWeight,
+                                            isNegative: isNegativeWeight,
+                                            isPositive: isPositiveWeight,
                                             machineName: selectedMachineName
                                         });
                                     }
@@ -363,6 +368,8 @@ parser.on('data', (data) => {
                                         isStable: true,
                                         isNewItem: false,
                                         isZero: isZeroWeight,
+                                        isNegative: isNegativeWeight,
+                                        isPositive: isPositiveWeight,
                                         machineName: selectedMachineName
                                     });
                                 }
@@ -380,13 +387,18 @@ parser.on('data', (data) => {
                     
                     // Update UI with unstable weight
                     if (mainWindow) {
-                        const isZeroWeight = numWeight <= zeroThreshold;
+                        const isZeroWeight = Math.abs(numWeight) <= zeroThreshold;
+                        const isNegativeWeight = numWeight < -zeroThreshold;
+                        const isPositiveWeight = numWeight > zeroThreshold;
+                        
                         notifyRenderer('update-weight', { 
                             weight: formattedWeight, 
                             timestamp: new Date().toISOString(),
                             port: serialPort.path,
                             isStable: false,
                             isZero: isZeroWeight,
+                            isNegative: isNegativeWeight,
+                            isPositive: isPositiveWeight,
                             machineName: selectedMachineName
                         });
                     }
@@ -394,13 +406,18 @@ parser.on('data', (data) => {
             } else {
                 // Not enough readings yet for stability check
                 if (mainWindow) {
-                    const isZeroWeight = numWeight <= zeroThreshold;
+                    const isZeroWeight = Math.abs(numWeight) <= zeroThreshold;
+                    const isNegativeWeight = numWeight < -zeroThreshold;
+                    const isPositiveWeight = numWeight > zeroThreshold;
+                    
                     notifyRenderer('update-weight', { 
                         weight: formattedWeight, 
                         timestamp: new Date().toISOString(),
                         port: serialPort.path,
                         isStable: false,
                         isZero: isZeroWeight,
+                        isNegative: isNegativeWeight,
+                        isPositive: isPositiveWeight,
                         machineName: selectedMachineName
                     });
                 }
