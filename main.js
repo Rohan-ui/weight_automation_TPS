@@ -213,7 +213,7 @@ function setupParser() {
         
         // Production line specific variables
         let zeroTransitionDetected = true; // Start true to allow first item
-        const zeroThreshold = 0.5; // Consider weights below this as "zero" (empty scale)
+        const zeroThreshold = 0.00; // Consider weights below this as "zero" (empty scale)
         let hasSeenStableWeight = false; // Flag to track if we've seen a stable weight in current cycle
         
         // Variable to store the selected machine name (set via IPC)
@@ -225,187 +225,191 @@ function setupParser() {
             console.log('Machine name set to:', selectedMachineName);
         });
 
-        parser.on('data', (data) => {
-            try {
-                const rawWeight = data.toString().trim();
+  // Modified parser data handler that logs both stable zero weights and stable positive weights
+parser.on('data', (data) => {
+    try {
+        const rawWeight = data.toString().trim();
+        
+        // Handle the format +003722 (meaning 37.22)
+        let formattedWeight = rawWeight;
+        if (rawWeight.startsWith('+') && rawWeight.length >= 7) {
+            // Extract the numeric portion
+            const numericPart = rawWeight.substring(1);
+            // Convert to a decimal number with 2 decimal places
+            const decimalValue = parseFloat(numericPart) / 100;
+            formattedWeight = decimalValue.toFixed(2);
+        }
+        
+        console.log('Parsed weight:', formattedWeight);
+        
+        // Convert to number for comparison
+        const numWeight = parseFloat(formattedWeight);
+        
+        if (!isNaN(numWeight)) {
+            // Add to stability buffer for ALL weights (including zero)
+            stabilityBuffer.push(numWeight);
+            
+            // Keep buffer at specified size
+            if (stabilityBuffer.length > stabilityBufferSize) {
+                stabilityBuffer.shift();
+            }
+            
+            // Check for stability when we have enough readings
+            if (stabilityBuffer.length === stabilityBufferSize) {
+                const isStable = checkStability(stabilityBuffer, stabilityThreshold);
                 
-                // Handle the format +003722 (meaning 37.22)
-                let formattedWeight = rawWeight;
-                if (rawWeight.startsWith('+') && rawWeight.length >= 7) {
-                    // Extract the numeric portion
-                    const numericPart = rawWeight.substring(1);
-                    // Convert to a decimal number with 2 decimal places
-                    const decimalValue = parseFloat(numericPart) / 100;
-                    formattedWeight = decimalValue.toFixed(2);
-                }
-                
-                console.log('Parsed weight:', formattedWeight);
-                
-                // Convert to number for comparison
-                const numWeight = parseFloat(formattedWeight);
-                
-                // Check if this is a "zero" reading (empty scale)
-                if (!isNaN(numWeight) && numWeight <= zeroThreshold) {
-                    console.log('Zero weight detected:', numWeight);
-                    
-                    // Reset stability detection for next item
-                    stabilityBuffer.length = 0;
+                if (isStable) {
+                    // If we've detected stability, set a timer to log if stability persists
+                    if (!stabilityTimer) {
+                        stabilityTimer = setTimeout(() => {
+                            // Calculate the average of stable readings
+                            const avgWeight = calculateAverage(stabilityBuffer).toFixed(2);
+                            const avgWeightNum = parseFloat(avgWeight);
+                            
+                            // Determine if this is a zero weight or positive weight
+                            const isZeroWeight = avgWeightNum <= zeroThreshold;
+                            
+                            // Log stable weights (both zero and positive) based on conditions
+                            let shouldLog = false;
+                            let logReason = '';
+                            
+                            if (isZeroWeight) {
+                                // For zero weights: log if we previously had a stable positive weight
+                                if (hasSeenStableWeight) {
+                                    shouldLog = true;
+                                    logReason = 'stable zero weight after positive weight';
+                                    // Reset for next cycle
+                                    zeroTransitionDetected = true;
+                                    hasSeenStableWeight = false;
+                                }
+                            } else {
+                                // For positive weights: log if we've seen a zero transition OR this is the first item
+                                if (zeroTransitionDetected) {
+                                    shouldLog = true;
+                                    logReason = 'stable positive weight after zero transition';
+                                    zeroTransitionDetected = false;
+                                    hasSeenStableWeight = true;
+                                } else {
+                                    // Update that we have a stable weight but don't log yet
+                                    hasSeenStableWeight = true;
+                                    logReason = 'stable positive weight (waiting for zero transition)';
+                                }
+                            }
+                            
+                            if (shouldLog) {
+                                try {
+                                    // Log to file
+                                    fs.appendFileSync(logFile, `${avgWeight}\n`);
+                                    console.log(`Logged ${logReason}:`, avgWeight);
+                                    
+                                    // Log to database
+                                    if (dbConnection) {
+                                        const machineName = selectedMachineName;
+                                        const weight = avgWeight;
+                                    
+                                        // First check if machine exists
+                                        queryDatabase(dbConnection, `
+                                            SELECT machine_no 
+                                            FROM weighing_log 
+                                            WHERE machine_no = '${machineName}'
+                                        `).then((results) => {
+                                            if (results.length > 0) {
+                                                // Machine exists, update the weight
+                                                return queryDatabase(dbConnection, `
+                                                    UPDATE weighing_log 
+                                                    SET weight = '${weight}'
+                                                    WHERE machine_no = '${machineName}'
+                                                `).then(() => {
+                                                    console.log('Weight updated in database:', weight, 'for machine:', machineName);
+                                                });
+                                            } else {
+                                                // Machine doesn't exist, insert new record
+                                                return queryDatabase(dbConnection, `
+                                                    INSERT INTO weighing_log (machine_no, weight)
+                                                    VALUES ('${machineName}', '${weight}')
+                                                `).then(() => {
+                                                    console.log('Weight inserted in database:', weight, 'for machine:', machineName);
+                                                });
+                                            }
+                                        }).catch(err => {
+                                            console.error('Error processing database operation:', err);
+                                        });
+                                    }
+                                    
+                                    // Notify renderer with logged weight
+                                    if (mainWindow) {
+                                        notifyRenderer('update-weight', { 
+                                            weight: avgWeight, 
+                                            timestamp: new Date().toISOString(),
+                                            port: serialPort.path,
+                                            isStable: true,
+                                            isNewItem: true,
+                                            isZero: isZeroWeight,
+                                            machineName: selectedMachineName
+                                        });
+                                    }
+                                } catch (writeError) {
+                                    console.error('Error writing to log file:', writeError);
+                                }
+                            } else {
+                                console.log(`${logReason}:`, avgWeight);
+                                
+                                // Notify renderer with stable but not logged weight
+                                if (mainWindow) {
+                                    notifyRenderer('update-weight', { 
+                                        weight: avgWeight, 
+                                        timestamp: new Date().toISOString(),
+                                        port: serialPort.path,
+                                        isStable: true,
+                                        isNewItem: false,
+                                        isZero: isZeroWeight,
+                                        machineName: selectedMachineName
+                                    });
+                                }
+                            }
+                            
+                            stabilityTimer = null;
+                        }, stabilityDelay);
+                    }
+                } else {
+                    // Cancel any pending stability timer if readings become unstable
                     if (stabilityTimer) {
                         clearTimeout(stabilityTimer);
                         stabilityTimer = null;
                     }
                     
-                    // Mark that we've seen a zero transition if we previously saw a stable weight
-                    if (hasSeenStableWeight) {
-                        zeroTransitionDetected = true;
-                        hasSeenStableWeight = false;
-                        console.log('Zero transition detected - ready for next item');
-                    }
-                    
-                    // Update UI with zero weight
+                    // Update UI with unstable weight
                     if (mainWindow) {
+                        const isZeroWeight = numWeight <= zeroThreshold;
                         notifyRenderer('update-weight', { 
                             weight: formattedWeight, 
                             timestamp: new Date().toISOString(),
                             port: serialPort.path,
                             isStable: false,
-                            isZero: true,
-                            machineName: selectedMachineName // Include machine name
+                            isZero: isZeroWeight,
+                            machineName: selectedMachineName
                         });
                     }
-                } 
-                // Only process weights above zeroThreshold
-                else if (!isNaN(numWeight) && numWeight > zeroThreshold) {
-                    // Add to stability buffer
-                    stabilityBuffer.push(numWeight);
-                    
-                    // Keep buffer at specified size
-                    if (stabilityBuffer.length > stabilityBufferSize) {
-                        stabilityBuffer.shift();
-                    }
-                    
-                    // Check for stability when we have enough readings
-                    if (stabilityBuffer.length === stabilityBufferSize) {
-                        const isStable = checkStability(stabilityBuffer, stabilityThreshold);
-                        
-                        if (isStable) {
-                            // If we've detected stability, set a timer to log if stability persists
-                            if (!stabilityTimer) {
-                                stabilityTimer = setTimeout(() => {
-                                    // Calculate the average of stable readings
-                                    const avgWeight = calculateAverage(stabilityBuffer).toFixed(2);
-                                    
-                                    // Log if we've seen a zero transition OR this is the first item
-                                    if (zeroTransitionDetected) {
-                                        try {
-                                            fs.appendFileSync(logFile, `${avgWeight}\n`);
-                                            console.log('Logged stable weight after zero transition:', avgWeight);
-                                            
-                                            if (dbConnection) {
-                                                const machineName = selectedMachineName;
-                                                const weight = avgWeight;
-                                            
-                                                // First check if machine exists
-                                                queryDatabase(dbConnection, `
-                                                    SELECT machine_no 
-                                                    FROM weighing_log 
-                                                    WHERE machine_no = '${machineName}'
-                                                `).then((results) => {
-                                                    if (results.length > 0) {
-                                                        // Machine exists, update the weight
-                                                        return queryDatabase(dbConnection, `
-                                                            UPDATE weighing_log 
-                                                            SET weight = '${weight}'
-                                                            WHERE machine_no = '${machineName}'
-                                                        `).then(() => {
-                                                            console.log('Weight updated in database:', weight, 'for machine:', machineName);
-                                                        });
-                                                    } else {
-                                                        // Machine doesn't exist, insert new record
-                                                        return queryDatabase(dbConnection, `
-                                                            INSERT INTO weighing_log (machine_no, weight)
-                                                            VALUES ('${machineName}', '${weight}')
-                                                        `).then(() => {
-                                                            console.log('Weight inserted in database:', weight, 'for machine:', machineName);
-                                                        });
-                                                    }
-                                                }).catch(err => {
-                                                    console.error('Error processing database operation:', err);
-                                                });
-                                            }
-                                            
-                                            zeroTransitionDetected = false;
-                                            hasSeenStableWeight = true;
-                                            
-                                            if (mainWindow) {
-                                                notifyRenderer('update-weight', { 
-                                                    weight: avgWeight, 
-                                                    timestamp: new Date().toISOString(),
-                                                    port: serialPort.path,
-                                                    isStable: true,
-                                                    isNewItem: true,
-                                                    machineName: selectedMachineName // Include machine name
-                                                });
-                                            }
-                                        } catch (writeError) {
-                                            console.error('Error writing to log file:', writeError);
-                                        }
-                                    } else {
-                                        console.log('Stable weight detected but waiting for zero transition:', avgWeight);
-                                        hasSeenStableWeight = true;
-                                        
-                                        if (mainWindow) {
-                                            notifyRenderer('update-weight', { 
-                                                weight: avgWeight, 
-                                                timestamp: new Date().toISOString(),
-                                                port: serialPort.path,
-                                                isStable: true,
-                                                isNewItem: false,
-                                                machineName: selectedMachineName // Include machine name
-                                            });
-                                        }
-                                    }
-                                    
-                                    stabilityTimer = null;
-                                }, stabilityDelay);
-                            }
-                        } else {
-                            // Cancel any pending stability timer if readings become unstable
-                            if (stabilityTimer) {
-                                clearTimeout(stabilityTimer);
-                                stabilityTimer = null;
-                            }
-                            
-                            // Update UI with unstable weight
-                            if (mainWindow) {
-                                notifyRenderer('update-weight', { 
-                                    weight: formattedWeight, 
-                                    timestamp: new Date().toISOString(),
-                                    port: serialPort.path,
-                                    isStable: false,
-                                    isZero: false,
-                                    machineName: selectedMachineName // Include machine name
-                                });
-                            }
-                        }
-                    } else {
-                        // Not enough readings yet for stability check
-                        if (mainWindow) {
-                            notifyRenderer('update-weight', { 
-                                weight: formattedWeight, 
-                                timestamp: new Date().toISOString(),
-                                port: serialPort.path,
-                                isStable: false,
-                                isZero: false,
-                                machineName: selectedMachineName // Include machine name
-                            });
-                        }
-                    }
                 }
-            } catch (err) {
-                handleSerialError('Data parsing error', err);
+            } else {
+                // Not enough readings yet for stability check
+                if (mainWindow) {
+                    const isZeroWeight = numWeight <= zeroThreshold;
+                    notifyRenderer('update-weight', { 
+                        weight: formattedWeight, 
+                        timestamp: new Date().toISOString(),
+                        port: serialPort.path,
+                        isStable: false,
+                        isZero: isZeroWeight,
+                        machineName: selectedMachineName
+                    });
+                }
             }
-        });
+        }
+    } catch (err) {
+        handleSerialError('Data parsing error', err);
+    }
+});
 
         // Helper function to check if readings are stable
         function checkStability(buffer, threshold) {
