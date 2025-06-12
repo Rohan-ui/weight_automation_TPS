@@ -303,40 +303,44 @@ parser.on('data', (data) => {
                                 try {
                                     // Log to file
                                     fs.appendFileSync(logFile, `${avgWeight}\n`);
-                                    console.log(`Logged ${logReason}:`, avgWeight);
+                        console.log(`Logged ${logReason}:`, avgWeight);
                                     
                                     // Log to database
                                     if (dbConnection) {
                                         const machineName = selectedMachineName;
-                                        const weight = avgWeight;
+                                          const weight = parseFloat(avgWeight);
+
+                                          console.log('Storing weight in database:', weight, 'Type:', typeof weight);
+
                                     
                                         // First check if machine exists
-                                        queryDatabase(dbConnection, `
-                                            SELECT machine_no 
-                                            FROM weighing_log 
-                                            WHERE machine_no = '${machineName}'
-                                        `).then((results) => {
-                                            if (results.length > 0) {
-                                                // Machine exists, update the weight
-                                                return queryDatabase(dbConnection, `
-                                                    UPDATE weighing_log 
-                                                    SET weight = '${weight}'
-                                                    WHERE machine_no = '${machineName}'
-                                                `).then(() => {
-                                                    console.log('Weight updated in database:', weight, 'for machine:', machineName);
-                                                });
-                                            } else {
-                                                // Machine doesn't exist, insert new record
-                                                return queryDatabase(dbConnection, `
-                                                    INSERT INTO weighing_log (machine_no, weight)
-                                                    VALUES ('${machineName}', '${weight}')
-                                                `).then(() => {
-                                                    console.log('Weight inserted in database:', weight, 'for machine:', machineName);
-                                                });
-                                            }
-                                        }).catch(err => {
-                                            console.error('Error processing database operation:', err);
-                                        });
+            queryDatabase(dbConnection, `
+                SELECT machine_no 
+                FROM weighing_log 
+                WHERE machine_no = ?
+            `, [machineName]).then((results) => {
+                if (results.length > 0) {
+                    // Machine exists, update the weight using parameterized query
+                    return queryDatabase(dbConnection, `
+                        UPDATE weighing_log 
+                        SET weight = ?
+                        WHERE machine_no = ?
+                    `, [weight, machineName]).then(() => {
+                        console.log('Weight updated in database:', weight, 'for machine:', machineName);
+                    });
+                } else {
+                    // Machine doesn't exist, insert new record using parameterized query
+                    return queryDatabase(dbConnection, `
+                        INSERT INTO weighing_log (machine_no, weight)
+                        VALUES (?, ?)
+                    `, [machineName, weight]).then(() => {
+                        console.log('Weight inserted in database:', weight, 'for machine:', machineName);
+                    });
+                }
+            }).catch(err => {
+                console.error('Error processing database operation:', err);
+            });
+
                                     }
                                     
                                     // Notify renderer with logged weight
