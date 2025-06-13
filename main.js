@@ -225,7 +225,8 @@ function setupParser() {
             console.log('Machine name set to:', selectedMachineName);
         });
 
-// Modified parser data handler that logs stable zero weights, positive weights, AND negative weights
+
+// Modified parser data handler that logs all stable non-zero weights
 parser.on('data', (data) => {
     try {
         const rawWeight = data.toString().trim();
@@ -272,7 +273,7 @@ parser.on('data', (data) => {
                             const isNegativeWeight = avgWeightNum < -zeroThreshold; // Negative weight detection
                             const isPositiveWeight = avgWeightNum > zeroThreshold; // Positive weight detection
                             
-                            // Log stable weights (zero, positive, and negative) based on conditions
+                            // Modified logic: Log stable weights based on new conditions
                             let shouldLog = false;
                             let logReason = '';
                             
@@ -286,73 +287,54 @@ parser.on('data', (data) => {
                                     hasSeenStableWeight = false;
                                 }
                             } else if (isPositiveWeight || isNegativeWeight) {
-                                // For positive or negative weights: log if we've seen a zero transition OR this is the first item
-                                if (zeroTransitionDetected) {
-                                    shouldLog = true;
-                                    logReason = `stable ${isNegativeWeight ? 'negative' : 'positive'} weight after zero transition`;
-                                    zeroTransitionDetected = false;
-                                    hasSeenStableWeight = true;
-                                } else {
-                                    // Update that we have a stable weight but don't log yet
-                                    hasSeenStableWeight = true;
-                                    logReason = `stable ${isNegativeWeight ? 'negative' : 'positive'} weight (waiting for zero transition)`;
-                                }
+                                // NEW LOGIC: Always log stable positive or negative weights
+                                // regardless of zero transition
+                                shouldLog = true;
+                                logReason = `stable ${isNegativeWeight ? 'negative' : 'positive'} weight`;
+                                
+                                // Update tracking variables
+                                zeroTransitionDetected = false;
+                                hasSeenStableWeight = true;
                             }
                             
                             if (shouldLog) {
                                 try {
                                     // Log to file
                                     fs.appendFileSync(logFile, `${avgWeight}\n`);
-                        console.log(`Logged ${logReason}:`, avgWeight);
+                                    console.log(`Logged ${logReason}:`, avgWeight);
                                     
                                     // Log to database
                                     if (dbConnection) {
                                         const machineName = selectedMachineName;
-                                        const weight = parseFloat(avgWeight);
-                                        const timestamp = new Date();
-
-                                          console.log('Storing weight in database:', weight, 'Type:', typeof weight);
-
-                                          const checkQuery = `SELECT machine_no FROM weighing_log WHERE machine_no = ? LIMIT 1`;
-
+                                        const weight = avgWeight;
                                     
                                         // First check if machine exists
-                                        queryDatabase(dbConnection, checkQuery, [machineName])
-                                        .then((results) => {
+                                        queryDatabase(dbConnection, `
+                                            SELECT machine_no 
+                                            FROM weighing_log 
+                                            WHERE machine_no = '${machineName}'
+                                        `).then((results) => {
                                             if (results.length > 0) {
-                                                // Machine exists, update the record
-                                                const updateQuery = `
+                                                // Machine exists, update the weight
+                                                return queryDatabase(dbConnection, `
                                                     UPDATE weighing_log 
-                                                    SET weight = ?
-                                                    WHERE machine_no = ?
-                                                `;
-                                                
-                                                return queryDatabase(dbConnection, updateQuery, [weight, machineName])
-                                                    .then(() => {
-                                                        console.log('Weight successfully updated in database:', weight, 'for machine:', machineName);
-                                                        
-                                                        // Notify renderer of successful database update
-                                                        if (mainWindow) {
-                                                            notifyRenderer('db-operation-success', {
-                                                                operation: 'update',
-                                                                machine: machineName,
-                                                                weight: weight,
-                                                                timestamp: timestamp.toISOString()
-                                                            });
-                                                        }
-                                                    });
+                                                    SET weight = '${weight}'
+                                                    WHERE machine_no = '${machineName}'
+                                                `).then(() => {
+                                                    console.log('Weight updated in database:', weight, 'for machine:', machineName);
+                                                });
                                             } else {
-                                                // Machine doesn't exist, insert new record first
-                                                console.log('Machine not found in database, creating new record for:', machineName);
-                                                const insertQuery = `
+                                                // Machine doesn't exist, insert new record
+                                                return queryDatabase(dbConnection, `
                                                     INSERT INTO weighing_log (machine_no, weight)
-                                                    VALUES (?, ?)
-                                                `;
-                }
-            }).catch(err => {
-                console.error('Error processing database operation:', err);
-            });
-
+                                                    VALUES ('${machineName}', '${weight}')
+                                                `).then(() => {
+                                                    console.log('Weight inserted in database:', weight, 'for machine:', machineName);
+                                                });
+                                            }
+                                        }).catch(err => {
+                                            console.error('Error processing database operation:', err);
+                                        });
                                     }
                                     
                                     // Notify renderer with logged weight
