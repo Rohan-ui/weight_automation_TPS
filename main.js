@@ -308,34 +308,46 @@ parser.on('data', (data) => {
                                     // Log to database
                                     if (dbConnection) {
                                         const machineName = selectedMachineName;
-                                          const weight = parseFloat(avgWeight);
+                                        const weight = parseFloat(avgWeight);
+                                        const timestamp = new Date();
 
                                           console.log('Storing weight in database:', weight, 'Type:', typeof weight);
 
+                                          const checkQuery = `SELECT machine_no FROM weighing_log WHERE machine_no = ? LIMIT 1`;
+
                                     
                                         // First check if machine exists
-            queryDatabase(dbConnection, `
-                SELECT machine_no 
-                FROM weighing_log 
-                WHERE machine_no = ?
-            `, [machineName]).then((results) => {
-                if (results.length > 0) {
-                    // Machine exists, update the weight using parameterized query
-                    return queryDatabase(dbConnection, `
-                        UPDATE weighing_log 
-                        SET weight = ?
-                        WHERE machine_no = ?
-                    `, [weight, machineName]).then(() => {
-                        console.log('Weight updated in database:', weight, 'for machine:', machineName);
-                    });
-                } else {
-                    // Machine doesn't exist, insert new record using parameterized query
-                    return queryDatabase(dbConnection, `
-                        INSERT INTO weighing_log (machine_no, weight)
-                        VALUES (?, ?)
-                    `, [machineName, weight]).then(() => {
-                        console.log('Weight inserted in database:', weight, 'for machine:', machineName);
-                    });
+                                        queryDatabase(dbConnection, checkQuery, [machineName])
+                                        .then((results) => {
+                                            if (results.length > 0) {
+                                                // Machine exists, update the record
+                                                const updateQuery = `
+                                                    UPDATE weighing_log 
+                                                    SET weight = ?
+                                                    WHERE machine_no = ?
+                                                `;
+                                                
+                                                return queryDatabase(dbConnection, updateQuery, [weight, machineName])
+                                                    .then(() => {
+                                                        console.log('Weight successfully updated in database:', weight, 'for machine:', machineName);
+                                                        
+                                                        // Notify renderer of successful database update
+                                                        if (mainWindow) {
+                                                            notifyRenderer('db-operation-success', {
+                                                                operation: 'update',
+                                                                machine: machineName,
+                                                                weight: weight,
+                                                                timestamp: timestamp.toISOString()
+                                                            });
+                                                        }
+                                                    });
+                                            } else {
+                                                // Machine doesn't exist, insert new record first
+                                                console.log('Machine not found in database, creating new record for:', machineName);
+                                                const insertQuery = `
+                                                    INSERT INTO weighing_log (machine_no, weight)
+                                                    VALUES (?, ?)
+                                                `;
                 }
             }).catch(err => {
                 console.error('Error processing database operation:', err);
