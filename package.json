@@ -1,6 +1,6 @@
 {
   "name": "weight-reader",
-  "version": "1.0.16",
+  "version": "1.0.17",
   "description": "Serial port weight reader application",
   "main": "main.js",
   "scripts": {
