@@ -13,7 +13,7 @@ function connectToDatabase() {
         console.log('Creating new database connection...');
         connection = mysql.createConnection({
             host: '127.0.0.1',
-            port: 7007,
+            port: 3306,
             user: 'root',
             password: '', // Ensure this is correct; empty password might be a security risk
             database: 'tps_crm',
