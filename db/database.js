@@ -14,7 +14,7 @@ function connectToDatabase() {
         connection = mysql.createConnection({
             host: '127.0.0.1',
             port: 7007,
-            user: '',
+            user: 'root',
             password: '', // Ensure this is correct; empty password might be a security risk
             database: 'tps_crm',
             connectTimeout: parseInt(process.env.DB_CONNECT_TIMEOUT, 10) || 10000
