@@ -12,10 +12,10 @@ function connectToDatabase() {
 
         console.log('Creating new database connection...');
         connection = mysql.createConnection({
-            host: '194.192.64.99',
-            port: 3306,
-            user: 'rohan',
-            password: 'ROHAN', // Ensure this is correct; empty password might be a security risk
+            host: '127.0.0.1',
+            port: 7007,
+            user: '',
+            password: '', // Ensure this is correct; empty password might be a security risk
             database: 'tps_crm',
             connectTimeout: parseInt(process.env.DB_CONNECT_TIMEOUT, 10) || 10000
         });
