@@ -29,7 +29,7 @@ let store;
 
 // Serial port configuration with backup ports
 const SERIAL_CONFIG = {
-    defaultPath: 'COM5',
+    defaultPath: '',
     baudRate: 9600,
     alternativePorts: Array.from({ length: 50 }, (_, i) => `COM${i + 1}`)
 };
