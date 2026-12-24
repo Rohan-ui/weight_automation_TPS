@@ -100,24 +100,26 @@
         
         let pendingMachine = null;
 
+        ipcRenderer.on('diagnostic', (event, { level, message }) => {
+            console[level](message);
+        });
+        ipcRenderer.on('update-status', (event, message) => console.info('[Updater]', message));
+
         async function updatePortList() {
-            const ports = await ipcRenderer.invoke('get-available-ports');
+            const { ports, selected } = await ipcRenderer.invoke('get-available-ports');
             portSelect.innerHTML = '<option value="">Select Port</option>';
             ports.forEach(port => {
                 const option = document.createElement('option');
                 option.value = port.path;
-                option.textContent = `${port.path} - ${port.manufacturer || 'Unknown device'}`;
+                option.textContent = port.manufacturer ? `${port.path} - ${port.manufacturer}` : port.path;
                 portSelect.appendChild(option);
             });
+            portSelect.value = selected || '';
         }
 
         portSelect.addEventListener('change', (event) => {
             if (event.target.value) {
-                ipcRenderer.send('connect-machine', {
-                    port: event.target.value,
-                    baudRate: 9600,
-                    dataBits: 8
-                });
+                ipcRenderer.send('select-port', event.target.value);
             }
         });
 
@@ -134,7 +136,6 @@
             const isValid = await ipcRenderer.invoke('verify-password', enteredPassword);
             
             if (isValid) {
-                ipcRenderer.send('set-machine-name', pendingMachine);
                 await ipcRenderer.invoke('save-machine-state', pendingMachine);
                 console.log('Selected machine:', pendingMachine);
                 passwordModal.style.display = 'none';
@@ -161,10 +162,11 @@
         });
 
         ipcRenderer.on('serial-status', (event, data) => {
+            if (data.port) portSelect.value = data.port;
             statusDiv.className = data.connected ? 'connected' : 'disconnected';
             statusDiv.textContent = data.connected ? 
-                `Connected to ${data.port}` : 
-                'Disconnected';
+                `Scale connected to ${data.port}` :
+                `Scale disconnected ${data.port || ''}`;
         });
 
         // Load saved machine state on startup
@@ -172,7 +174,6 @@
             const savedMachine = await ipcRenderer.invoke('load-machine-state');
             if (savedMachine) {
                 machineSelect.value = savedMachine;
-                ipcRenderer.send('set-machine-name', savedMachine);
             }
         }
 

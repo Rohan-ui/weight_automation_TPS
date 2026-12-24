@@ -1,120 +1,112 @@
 const mysql = require('mysql');
 
-let connection;
-let keepAliveInterval; // To manage the keep-alive timer
+const host = process.env.DB_HOST || '194.192.64.98';
+const port = Number(process.env.DB_PORT) || 3306;
+const database = process.env.DB_NAME || 'tps_crm';
+const endpoint = `${host}:${port}/${database}`;
+const timeout = Number(process.env.DB_CONNECT_TIMEOUT) || 4000;
 
-function connectToDatabase() {
-    return new Promise((resolve, reject) => {
-        // If connection exists and is valid, reuse it
-        if (connection && connection.state === 'authenticated') {
-            return resolve(connection);
-        }
+// Never forward the connection config, SQL text or credentials to DevTools.
+function describeError(error) {
+    const hints = {
+        ER_ACCESS_DENIED_ERROR: 'Check MySQL credentials and allowed client host',
+        ER_DBACCESS_DENIED_ERROR: 'Database access denied',
+        ER_BAD_DB_ERROR: 'Unknown database',
+        ER_NOT_SUPPORTED_AUTH_MODE: 'Unsupported MySQL authentication method',
+        ER_TABLEACCESS_DENIED_ERROR: 'Table access denied',
+        ER_NO_SUCH_TABLE: 'Table missing',
+        ER_BAD_FIELD_ERROR: 'Unknown column',
+        ECONNREFUSED: 'Connection refused',
+        ETIMEDOUT: 'Connection timed out',
+        PROTOCOL_SEQUENCE_TIMEOUT: 'MySQL response timed out',
+        PROTOCOL_CONNECTION_LOST: 'Connection lost'
+    };
+    const code = error.code || 'MYSQL_ERROR';
+    return hints[code] ? `${code} (${hints[code]})` : code;
+}
 
-        console.log('Creating new database connection...');
-        connection = mysql.createConnection({
-            host: '127.0.0.1',
-            port: 3306,
-            user: 'root',
-            password: '', // Ensure this is correct; empty password might be a security risk
-            database: 'tps_crm',
-            connectTimeout: parseInt(process.env.DB_CONNECT_TIMEOUT, 10) || 10000
-        });
-
-        connection.connect((err) => {
-            if (err) {
-                connection = null;
-                console.error('Initial connection failed:', err);
-                return reject(err);
-            }
-            console.log('Connected to database');
-            startKeepAlive(); // Start pinging to keep connection alive
-            resolve(connection);
-        });
-
-        // Handle connection errors
-        connection.on('error', (err) => {
-            console.error('Database connection error:', err);
-            if (err.fatal || err.code === 'ECONNRESET' || err.code === 'ETIMEDOUT') {
-                connection = null; // Invalidate connection
-                console.log('Connection lost. Will reconnect silently on next query.');
-                stopKeepAlive(); // Stop pinging the dead connection
-            }
-        });
+function createDatabase(report) {
+    // Health checks and weight writes share one connection. The pool replaces
+    // lost connections on the next check, including when the scale is idle.
+    const pool = mysql.createPool({
+        host, port, database,
+        user: process.env.DB_USER || 'root',
+        password: process.env.DB_PASSWORD || '',
+        connectTimeout: timeout,
+        acquireTimeout: timeout,
+        connectionLimit: 1,
+        queueLimit: 10
     });
-}
+    let connected = false;
+    let checking = false;
+    let closed = false;
 
-// Start periodic pings to keep the connection alive
-function startKeepAlive() {
-    if (keepAliveInterval) return; // Avoid multiple intervals
-    const intervalMs = 30000; // Ping every 30 seconds (adjust based on server timeout)
-    keepAliveInterval = setInterval(() => {
-        if (connection && connection.state === 'authenticated') {
-            connection.ping((err) => {
-                if (err) {
-                    console.error('Ping failed:', err);
-                    connection = null; // Invalidate on failure
-                    stopKeepAlive(); // Stop pinging
-                    console.log('Connection lost during ping. Will reconnect on next query.');
-                } else {
-                    console.log('Ping successful, connection alive');
-                }
-            });
-        }
-    }, intervalMs);
-}
-
-// Stop the keep-alive pings
-function stopKeepAlive() {
-    if (keepAliveInterval) {
-        clearInterval(keepAliveInterval);
-        keepAliveInterval = null;
+    function disconnected(error) {
+        if (closed) return;
+        connected = false;
+        report('error', `[DB] DISCONNECTED ${endpoint} | ${describeError(error)}`);
     }
-}
 
-// Explicitly close the connection (call this when app closes)
-function closeDatabaseConnection() {
-    return new Promise((resolve, reject) => {
-        if (!connection || connection.state === 'disconnected') {
-            console.log('No active connection to close');
-            return resolve();
+    pool.on('connection', connection => {
+        connection.on('error', error => {
+            if (error.fatal) disconnected(error);
+        });
+    });
+
+    function query(sql, values = []) {
+        return new Promise((resolve, reject) => {
+            pool.query({ sql, values, timeout }, (error, results) => {
+                if (error) return reject(error);
+                resolve(results);
+            });
+        });
+    }
+
+    async function check() {
+        if (checking) {
+            report('warn', `[DB] CHECKING ${endpoint} | still waiting for MySQL`);
+            return;
         }
-        stopKeepAlive(); // Stop pinging before closing
-        connection.end((err) => {
-            if (err) {
-                console.error('Error closing database connection:', err);
-                return reject(err);
+        checking = true;
+        if (!connected) report('info', `[DB] CONNECTING ${endpoint}`);
+        try {
+            await query('SELECT 1');
+            if (closed) return;
+            connected = true;
+            report('info', `[DB] CONNECTED ${endpoint} | SELECT 1 succeeded`);
+        } catch (error) {
+            disconnected(error);
+        } finally {
+            checking = false;
+        }
+    }
+
+    async function saveWeight(machine, weight) {
+        if (!connected) return 'SKIPPED (MySQL connection unconfirmed)';
+        try {
+            const rows = await query('SELECT machine_no FROM weighing_log WHERE machine_no = ? LIMIT 1', [machine]);
+            if (rows.length) {
+                const result = await query('UPDATE weighing_log SET weight = ? WHERE machine_no = ?', [weight, machine]);
+                return result.affectedRows ? 'UPDATED' : 'NO MATCH';
             }
-            connection = null;
-            console.log('Database connection closed');
+            await query('INSERT INTO weighing_log (machine_no, weight) VALUES (?, ?)', [machine, weight]);
+            return 'INSERTED';
+        } catch (error) {
+            if (error.fatal) disconnected(error);
+            return `FAILED ${describeError(error)}`;
+        }
+    }
+
+    function close() {
+        closed = true;
+        connected = false;
+        return new Promise(resolve => pool.end(error => {
+            if (error) report('error', `[DB] Close failed: ${describeError(error)}`);
             resolve();
-        });
-    });
+        }));
+    }
+
+    return { check, query, saveWeight, close };
 }
 
-function queryDatabase(db, sqlQuery) {
-    return new Promise(async (resolve, reject) => {
-        // Reconnect if connection is invalid
-        if (!db || db.state === 'disconnected' || db.state === 'protocol_error') {
-            try {
-                console.log('Connection invalid. Reconnecting...');
-                db = await connectToDatabase();
-            } catch (err) {
-                return reject(err);
-            }
-        }
-
-        db.query(sqlQuery, (err, results) => {
-            if (err) {
-                if (err.fatal || err.code === 'ECONNRESET' || err.code === 'ETIMEDOUT') {
-                    connection = null; // Invalidate connection
-                    console.log('Query failed due to connection issue. Will reconnect on next attempt.');
-                    stopKeepAlive(); // Stop pinging if connection is lost
-                }
-                return reject(err);
-            }
-            resolve(results);
-        });
-    });
-}
-
-module.exports = { connectToDatabase, queryDatabase, closeDatabaseConnection };
+module.exports = { createDatabase };
