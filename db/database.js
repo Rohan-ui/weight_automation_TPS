@@ -1,6 +1,6 @@
 const mysql = require('mysql');
 
-const host = process.env.DB_HOST || '194.192.64.98';
+const host = process.env.DB_HOST || '194.192.64.99';
 const port = Number(process.env.DB_PORT) || 3306;
 const database = process.env.DB_NAME || 'tps_crm';
 const endpoint = `${host}:${port}/${database}`;
@@ -30,8 +30,8 @@ function createDatabase(report) {
     // lost connections on the next check, including when the scale is idle.
     const pool = mysql.createPool({
         host, port, database,
-        user: process.env.DB_USER || 'root',
-        password: process.env.DB_PASSWORD || '',
+        user: process.env.DB_USER || 'weight_reader',
+        password: process.env.DB_PASSWORD || 'hQ_nX21bc0]6)fBg',
         connectTimeout: timeout,
         acquireTimeout: timeout,
         connectionLimit: 1,

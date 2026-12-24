@@ -5,6 +5,10 @@ const path = require('path');
 const { autoUpdater } = require('electron-updater');
 const log = require('electron-log');
 const fs = require('fs');
+// Keep credentials out of the installer. Read optional machine-specific
+// overrides before the database module reads process.env.
+const configDir = app.isPackaged ? app.getPath('userData') : __dirname;
+require('dotenv').config({ path: path.join(configDir, '.env') });
 const { createDatabase } = require('./db/database');
 const Store = require('electron-store');
 const store = new Store();

@@ -6,6 +6,20 @@ const vm = require('node:vm');
 const mysql = require('mysql');
 const { createDatabase } = require('../db/database');
 
+test('the installer defaults to the reachable MySQL endpoint and permits overrides', () => {
+    const source = fs.readFileSync(require.resolve('../db/database'), 'utf8');
+    function readPoolSettings(env) {
+        const module = {};
+        let settings;
+        const driver = { createPool(options) { settings = options; return new EventEmitter(); } };
+        vm.runInNewContext(source, { require: () => driver, process: { env }, module });
+        module.exports.createDatabase(() => {});
+        return [settings.host, settings.port];
+    }
+    assert.deepEqual(readPoolSettings({}), ['194.192.64.99', 3306]);
+    assert.deepEqual(readPoolSettings({ DB_HOST: 'localhost', DB_PORT: '3307' }), ['localhost', 3307]);
+});
+
 function mockDatabase(t) {
     const pool = new EventEmitter();
     const messages = [];
